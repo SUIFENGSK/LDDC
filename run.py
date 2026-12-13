@@ -1,7 +1,9 @@
 from LDDC.core.api.lyrics import search, get_lyrics
 from LDDC.common.models import Source, SearchType
 import os
+import re
 import sys
+import unicodedata
 import argparse
 
 # 依次尝试的歌词源: QQ音乐 -> 网易云 -> 酷狗 -> LRCLIB
@@ -36,7 +38,18 @@ UNWANTED_TAGS = ("伴奏", "伴唱", "纯音乐", "instrumental", "karaoke", "in
 
 
 def _norm(text):
-    return "".join(c for c in str(text).lower() if c.isalnum())
+    # NFKC: macOS/SMB 上的文件名是分解形式(NFD), 韩文/日文要先合成才能和搜索结果比较
+    return "".join(c for c in unicodedata.normalize("NFKC", str(text)).lower() if c.isalnum())
+
+
+_BRACKETS = re.compile(r"[\(（\[【]([^\)）\]】]*)[\)）\]】]")
+
+
+def _variants(text):
+    """名字的几种写法: 'BIGBANG (빅뱅)' -> {'bigbang빅뱅', 'bigbang', '빅뱅'}"""
+    variants = {_norm(text), _norm(_BRACKETS.sub("", text))}
+    variants.update(_norm(inner) for inner in _BRACKETS.findall(text))
+    return {v for v in variants if v}
 
 
 # 歌曲时长与音乐文件相差超过这么多秒就视为不同版本
@@ -56,6 +69,31 @@ def get_audio_duration(path):
     return None
 
 
+def search_keywords(song_name):
+    """搜索关键词: 先用完整文件名, 找不到再用去掉括号注释的简化版"""
+    song_name = unicodedata.normalize("NFC", song_name)
+    keywords = [song_name.replace(" _ ", " ")]
+    if " - " in song_name:
+        artist_part, title = song_name.split(" - ", 1)
+        artists = [_BRACKETS.sub("", a).strip() for a in re.split(r"\s*_\s*", artist_part)]
+        simple = " ".join([*(a for a in artists if a), _BRACKETS.sub("", title).strip()])
+    else:
+        simple = _BRACKETS.sub("", song_name).strip()
+    if simple and simple != keywords[0]:
+        keywords.append(simple)
+    return keywords
+
+
+def search_song(source, song_name, duration_s=None):
+    """在一个歌词源里搜索可靠匹配, 依次尝试 search_keywords 的关键词"""
+    for keyword in search_keywords(song_name):
+        result = search(source, keyword, SearchType.SONG)
+        song = pick_song(result, song_name, duration_s) if result else None
+        if song is not None:
+            return song
+    return None
+
+
 def pick_song(results, song_name, duration_s=None, limit=10):
     """从搜索结果里挑可靠匹配 "歌手 - 歌名" 的一首, 没有则返回 None
 
@@ -63,18 +101,23 @@ def pick_song(results, song_name, duration_s=None, limit=10):
     """
     if " - " in song_name:
         artist_part, title = song_name.split(" - ", 1)
-        artists = [_norm(a) for a in artist_part.split(" _ ") if _norm(a)]
+        # 文件名里多位歌手用 "_" 分隔(有时没有空格), 歌手名后面可能带括号里的别名
+        artists = set().union(*(_variants(a) for a in re.split(r"\s*_\s*", artist_part)))
+        artists |= _variants(artist_part)  # "S_H_E" 是 "S.H.E" 的文件名写法, 整体也算一个歌手
     else:
-        artists, title = [], song_name
+        artists, title = set(), song_name
     target_title = _norm(title)
+    # 去掉括号注释后的歌名, 如 "심쿵해 (怦然心动)" -> "심쿵해", "Aim High (Explicit)" -> "Aim High"
+    target_base = _norm(_BRACKETS.sub("", title)) or target_title
     lowered_name = song_name.lower()
 
     best, best_key = None, None
     for index, song in enumerate(list(results)[:limit]):
         song_title, song_artist = _norm(song.title), _norm(song.artist)
-        if not (song_title == target_title or (target_title and song_title.startswith(target_title))):
+        song_base = _norm(_BRACKETS.sub("", song.title)) or song_title
+        if not (song_title == target_title or (target_title and song_title.startswith(target_title)) or song_base == target_base):
             continue
-        if artists and not any(a in song_artist for a in artists):
+        if artists and not any(a == song_artist or (len(a) >= 2 and a in song_artist) for a in artists):
             continue
         full_text = f"{song.title} {getattr(song, 'subtitle', '') or ''} {song.album or ''}".lower()
         if any(tag in full_text and tag not in lowered_name for tag in UNWANTED_TAGS):
@@ -95,21 +138,16 @@ def pick_song(results, song_name, duration_s=None, limit=10):
 
 
 def download_lyrics(song_name, save_path=".", output_name=None, audio_file=None):
+    """下载歌词, 成功返回匹配到的歌曲, 否则返回 None"""
     duration_s = get_audio_duration(audio_file) if audio_file else None
     if audio_file and duration_s is None:
         print("警告: 无法读取音乐时长, 本次不做时长校验")
-    # 文件名里的 " _ " 是多位歌手的分隔符, 搜索时换成空格
-    keyword = song_name.replace(" _ ", " ")
     for source in SOURCES:
         try:
-            result = search(source, keyword, SearchType.SONG)
+            song = search_song(source, song_name, duration_s)
         except Exception as e:
             print(f"[{source.name}] 搜索失败: {type(e).__name__}: {e}")
             continue
-        if not result:
-            print(f"[{source.name}] 无搜索结果")
-            continue
-        song = pick_song(result, song_name, duration_s)
         if song is None:
             print(f"[{source.name}] 没有可靠匹配")
             continue
@@ -123,9 +161,9 @@ def download_lyrics(song_name, save_path=".", output_name=None, audio_file=None)
             print(f"[{source.name}] 未找到歌词")
             continue
         save_lrc(f"{output_name or f'{song.artist} - {song.title}'}.lrc", lrc_text, save_path)
-        return True
+        return song
     print("所有歌词源均没有可靠匹配, 不保存歌词")
-    return False
+    return None
 
 
 if __name__ == "__main__":
@@ -137,4 +175,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     os.makedirs(args.save_path, exist_ok=True)  # 确保保存路径存在
-    sys.exit(0 if download_lyrics(args.song_name, args.save_path, args.output_name, args.file) else 1)
+    matched = download_lyrics(args.song_name, args.save_path, args.output_name, args.file)
+    if args.file:
+        # 顺便检查封面, 没有就补上(失败不影响歌词结果)
+        try:
+            from cover import ensure_cover
+
+            ensure_cover(args.file, args.song_name, matched)
+        except Exception as e:
+            print(f"补封面失败: {type(e).__name__}: {e}")
+    sys.exit(0 if matched is not None else 1)
