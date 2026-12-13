@@ -83,7 +83,11 @@ class QMAPI(CloudAPI):
         }
         self.inited = False
         self.init_lock = Lock()
-        self.init()
+        try:
+            self.init()
+        except (httpx.HTTPError, APIRequestError):
+            # 网络/接口暂时不可用时不阻塞其他歌词源的初始化, request() 会在首次请求时重试
+            pass
 
     def init(self) -> None:
         with self.init_lock:
@@ -132,16 +136,25 @@ class QMAPI(CloudAPI):
             "u.y.qq.com",
             "u6.y.qq.com",
         ]
+        response_data = None
+        last_error: Exception | None = None
         for domain in domains:
-            response = self.client.post(
-                f"https://{domain}/cgi-bin/musicu.fcg",
-                content=data,
-            )
-            response.raise_for_status()
+            try:
+                response = self.client.post(
+                    f"https://{domain}/cgi-bin/musicu.fcg",
+                    content=data,
+                )
+                response.raise_for_status()
+            except httpx.HTTPError as e:
+                # 某个域名握手超时/不可达时换下一个域名
+                last_error = e
+                continue
             response_data = response.json()
             if response_data["code"] == 0 and response_data["request"]["code"] == 2001:
                 continue
             break
+        if response_data is None:
+            raise last_error or APIRequestError("qm API请求错误: 所有域名均不可用")
         if response_data["code"] != 0 or response_data["request"]["code"] != 0:
             raise APIRequestError("qm API请求错误,错误码:" + str(response_data["code"] if response_data["code"] != 0 else response_data["request"]["code"]))
         return response_data["request"]["data"]
@@ -153,11 +166,11 @@ class QMAPI(CloudAPI):
                 id=str(info["id"]),
                 mid=info["mid"],
                 title=info["title"],
-                subtitle=info["subtitle"],
-                artist=Artist(singer["name"] for singer in info["singer"] if singer["name"] != ""),
-                album=info["album"]["name"],
+                subtitle=info.get("subtitle", ""),  # Mobile 搜索结果没有该字段
+                artist=Artist(singer["name"] for singer in info["singer"] if singer.get("name")),
+                album=info["album"].get("name") or info["album"].get("title", ""),  # 无专辑的单曲没有 name
                 duration=info["interval"] * 1000,
-                language=LANGUAGE_MAPPING.get(info["language"], Language.OTHER),
+                language=LANGUAGE_MAPPING.get(info.get("language"), Language.OTHER),  # Mobile 搜索结果没有该字段
             )
             for info in songinfos
         ]
@@ -198,11 +211,28 @@ class QMAPI(CloudAPI):
             "page_id": 1,
             "grp": 1,
         }
-        data = self.request(
-            "DoSearchForQQMusicLite",
-            "music.search.SearchCgiService",
-            param,
-        )
+        try:
+            mobile_param = {
+                **{k: v for k, v in param.items() if k != "search_id"},
+                "searchid": param["search_id"],
+                "sub_searchid": 0 if search_type == SearchType.SONG else 1,
+                "sin": (page - 1) * pagesize,
+                "ein": page * pagesize,
+                "cat": 2,
+                "multi_zhida": 0,
+                "remoteplace": "search.android.keyboard" if page == 1 else "more.android.keyboard",
+            }
+            mobile_param.pop("page_id", None)
+            data = self.request("DoSearchForQQMusicMobile", "music.search.SearchCgiService", mobile_param)
+            # 无结果时 Mobile 接口会省略对应列表
+            for key in ("item_song", "item_album", "item_songlist"):
+                data["body"].setdefault(key, [])
+        except APIRequestError:
+            data = self.request(
+                "DoSearchForQQMusicLite",
+                "music.search.SearchCgiService",
+                param,
+            )
 
         start_index = (page - 1) * pagesize
         match search_type:
