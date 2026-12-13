@@ -53,6 +53,8 @@ class SongInfo(InfoBase):
 
     language: Language | None = None
 
+    cover_url: str | None = None  # 专辑封面图片地址(仅云端搜索结果)
+
     @property
     def full_title(self) -> str:
         return (f"{self.title}({self.subtitle})" if self.subtitle else self.title) if self.title else ""

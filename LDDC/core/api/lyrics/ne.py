@@ -189,6 +189,7 @@ class NEAPI(CloudAPI):
                 artist=Artist(singer["name"] for singer in info["ar"] if singer["name"] != ""),
                 album=info["al"]["name"],
                 duration=info["dt"],
+                cover_url=f"{info['al']['picUrl']}?param=800y800" if info["al"].get("picUrl") else None,
             )
             for info in songinfos
         ]

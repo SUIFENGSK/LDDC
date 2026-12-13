@@ -216,6 +216,7 @@ class KGAPI(CloudAPI):
                             album=info["AlbumName"],
                             duration=info["Duration"] * 1000,
                             language=LANGUAGE_MAPPING.get(info["trans_param"].get("language"), Language.OTHER),
+                            cover_url=info["Image"].replace("{size}", "480") if info.get("Image") else None,
                         )
                         for info in data["data"]["lists"]
                     ],

@@ -9,7 +9,7 @@ from diskcache import Cache
 from LDDC.common.paths import cache_dir
 
 cache = Cache(cache_dir, sqlitecache_size=512)
-cache_version = 6
+cache_version = 7  # 7: SongInfo 增加 cover_url
 if "version" not in cache or cache["version"] != cache_version:
     cache.clear()
 cache["version"] = cache_version

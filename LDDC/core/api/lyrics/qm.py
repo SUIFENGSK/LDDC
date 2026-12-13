@@ -171,6 +171,7 @@ class QMAPI(CloudAPI):
                 album=info["album"].get("name") or info["album"].get("title", ""),  # 无专辑的单曲没有 name
                 duration=info["interval"] * 1000,
                 language=LANGUAGE_MAPPING.get(info.get("language"), Language.OTHER),  # Mobile 搜索结果没有该字段
+                cover_url=f"https://y.gtimg.cn/music/photo_new/T002R800x800M000{info['album']['mid']}.jpg" if info["album"].get("mid") else None,
             )
             for info in songinfos
         ]
