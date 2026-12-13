@@ -27,9 +27,14 @@ echo "Processing music files..."
 while IFS= read -r file; do
     filename=$(basename "$file")
     music_name="${filename%.*}"
+    case "${filename##*.}" in
+        [Ff][Ll][Aa][Cc]|[Mm][Pp]3|[Mm]4[Aa]|[Ww][Aa][Vv]|[Oo][Gg][Gg]|[Oo][Pp][Uu][Ss]|[Aa][Pp][Ee]|[Aa][Ii][Ff][Ff]|[Ww][Mm][Aa]|[Dd][Ss][Ff]) ;;
+        *) echo "Skipping non-audio file: $filename"; continue ;;
+    esac
     echo "Processing: $music_name"
     # Only set LD_LIBRARY_PATH for python command:
-    LD_LIBRARY_PATH=~/custom_lib:$LD_LIBRARY_PATH python run.py "$music_name"
+    # --output_name keeps the .lrc name identical to the music file so the matcher below finds it
+    LD_LIBRARY_PATH=~/custom_lib:$LD_LIBRARY_PATH python run.py "$music_name" --output_name "$music_name" --file "$file" < /dev/null
 done <<< "$music_files"
 
 
